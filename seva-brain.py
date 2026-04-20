@@ -1,14 +1,25 @@
 """
 Seva Brain — MCP Memory Server
 
-Lightweight MCP server that exposes three tools to LibreChat:
+Lightweight MCP server that exposes tools to LibreChat:
   store_fact     — send a fact to Kumbu for embedding and storage
   retrieve_facts — query Kumbu semantically and return matching facts
   retract_fact   — delete a fact from Kumbu's vector store
 
-All storage, embedding, and search is handled by kumbu-brain.
-Seva is the MCP interface only.
+  create_project      — create a named project to track work
+  add_step            — append a step to a project
+  complete_step       — mark a step done
+  list_projects       — summarise all active projects
+  get_project         — full detail on one project
+  update_project_status — archive or close a project
+
+All Kumbu storage/search is handled by kumbu-brain.
+Todo data is stored locally in a JSON file on disk.
 """
+
+import json
+import time
+from datetime import datetime, timezone
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -19,13 +30,30 @@ load_dotenv()
 # --- Configuration ---
 KUMBU_URL = os.getenv("KUMBU_URL")
 MCP_HOST  = os.getenv("MCP_HOST")
-MCP_PORT  = int(os.getenv("MCP_PORT","9000")
+MCP_PORT  = int(os.getenv("MCP_PORT", "9000"))
 TIMEOUT   = 30.0
+TODO_FILE = os.getenv("TODO_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "todo_data.json"))
 
 mcp = FastMCP("seva-brain", host=MCP_HOST, port=MCP_PORT)
 
 
-# --- Helper ---
+# --- Todo helpers ---
+
+def _load_todos() -> dict:
+    if not os.path.exists(TODO_FILE):
+        return {"projects": {}}
+    with open(TODO_FILE, "r") as f:
+        return json.load(f)
+
+def _save_todos(data: dict) -> None:
+    with open(TODO_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# --- Kumbu helper ---
 async def kumbu(method: str, endpoint: str, **kwargs) -> dict:
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         response = await getattr(client, method)(f"{KUMBU_URL}{endpoint}", **kwargs)
@@ -102,6 +130,185 @@ async def retract_fact(statement: str) -> str:
         if e.response.status_code == 404:
             return f"No closely matching fact found to retract: {statement}"
         raise
+
+@mcp.tool()
+async def create_project(name: str, description: str = "") -> str:
+    """
+    Create a new project to track a multi-step piece of work.
+
+    Returns the project ID — save it to add steps or check progress later.
+
+    Examples:
+        create_project("Build Rafi 2 hardware", "Assemble and configure the second node")
+        create_project("Migrate Kumbu to SSD")
+
+    Args:
+        name: Short human-readable project name.
+        description: Optional longer description of the goal.
+    """
+    data = _load_todos()
+    pid = f"proj_{int(time.time() * 1000)}"
+    data["projects"][pid] = {
+        "id": pid,
+        "name": name,
+        "description": description,
+        "created_at": _now(),
+        "status": "active",
+        "steps": [],
+    }
+    _save_todos(data)
+    return f"Created project '{name}' with ID: {pid}"
+
+
+@mcp.tool()
+async def add_step(project_id: str, title: str, notes: str = "") -> str:
+    """
+    Add a step to an existing project.
+
+    Steps are appended in order. Returns the step ID.
+
+    Examples:
+        add_step("proj_1713600000000", "Order NVMe drive", "Need 1TB PCIe Gen 4")
+        add_step("proj_1713600000000", "Flash OS image")
+
+    Args:
+        project_id: The project ID returned by create_project.
+        title: Short description of this step.
+        notes: Optional extra context or details.
+    """
+    data = _load_todos()
+    project = data["projects"].get(project_id)
+    if not project:
+        return f"Project not found: {project_id}"
+    sid = f"step_{int(time.time() * 1000)}"
+    project["steps"].append({
+        "id": sid,
+        "title": title,
+        "notes": notes,
+        "status": "pending",
+        "created_at": _now(),
+        "completed_at": None,
+    })
+    _save_todos(data)
+    return f"Added step '{title}' with ID: {sid}"
+
+
+@mcp.tool()
+async def complete_step(project_id: str, step_id: str) -> str:
+    """
+    Mark a step as done.
+
+    Examples:
+        complete_step("proj_1713600000000", "step_1713600001000")
+
+    Args:
+        project_id: The project containing the step.
+        step_id: The step ID returned by add_step.
+    """
+    data = _load_todos()
+    project = data["projects"].get(project_id)
+    if not project:
+        return f"Project not found: {project_id}"
+    for step in project["steps"]:
+        if step["id"] == step_id:
+            step["status"] = "done"
+            step["completed_at"] = _now()
+            _save_todos(data)
+            return f"Completed step: {step['title']}"
+    return f"Step not found: {step_id}"
+
+
+@mcp.tool()
+async def list_projects(include_completed: bool = False) -> str:
+    """
+    List all projects with a summary of step progress.
+
+    By default only shows active projects. Set include_completed=True
+    to also see completed and archived projects.
+
+    Examples:
+        list_projects()
+        list_projects(include_completed=True)
+
+    Args:
+        include_completed: If True, include completed and archived projects.
+    """
+    data = _load_todos()
+    projects = list(data["projects"].values())
+    if not include_completed:
+        projects = [p for p in projects if p["status"] == "active"]
+    if not projects:
+        return "No projects found."
+    lines = []
+    for p in projects:
+        done = sum(1 for s in p["steps"] if s["status"] == "done")
+        total = len(p["steps"])
+        lines.append(f"[{p['id']}] {p['name']} ({p['status']}) — {done}/{total} steps done")
+        if p["description"]:
+            lines.append(f"    {p['description']}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def get_project(project_id: str) -> str:
+    """
+    Get full details for a project including all steps and their status.
+
+    Examples:
+        get_project("proj_1713600000000")
+
+    Args:
+        project_id: The project ID to inspect.
+    """
+    data = _load_todos()
+    project = data["projects"].get(project_id)
+    if not project:
+        return f"Project not found: {project_id}"
+    lines = [
+        f"Project: {project['name']} [{project['status']}]",
+        f"ID: {project['id']}",
+        f"Created: {project['created_at']}",
+    ]
+    if project["description"]:
+        lines.append(f"Description: {project['description']}")
+    lines.append(f"Steps ({len(project['steps'])}):")
+    for i, s in enumerate(project["steps"], 1):
+        mark = "x" if s["status"] == "done" else " "
+        lines.append(f"  {i}. [{mark}] {s['title']} ({s['id']})")
+        if s["notes"]:
+            lines.append(f"       Notes: {s['notes']}")
+        if s["completed_at"]:
+            lines.append(f"       Completed: {s['completed_at']}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def update_project_status(project_id: str, status: str) -> str:
+    """
+    Update a project's status to active, completed, or archived.
+
+    Use 'completed' when all work is done. Use 'archived' to hide a
+    project without deleting it. Use 'active' to reopen one.
+
+    Examples:
+        update_project_status("proj_1713600000000", "completed")
+        update_project_status("proj_1713600000000", "archived")
+
+    Args:
+        project_id: The project to update.
+        status: One of 'active', 'completed', or 'archived'.
+    """
+    valid = {"active", "completed", "archived"}
+    if status not in valid:
+        return f"Invalid status '{status}'. Must be one of: {', '.join(sorted(valid))}"
+    data = _load_todos()
+    project = data["projects"].get(project_id)
+    if not project:
+        return f"Project not found: {project_id}"
+    project["status"] = status
+    _save_todos(data)
+    return f"Project '{project['name']}' status set to '{status}'"
+
 
 if __name__ == "__main__":
     mcp.run(transport="sse")
