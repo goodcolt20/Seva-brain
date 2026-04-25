@@ -51,9 +51,10 @@ mcp = FastMCP(
         "  list_projects         — show all active projects and their progress\n"
         "  get_project           — show every step and detail for one project\n"
         "  update_project_status — archive, complete, or reactivate a project\n\n"
-        "Always prefer these tools over trying to answer from context when the user "
-        "asks to remember something, track a task, manage a todo list, or check on "
-        "a project's progress."
+        "Use these tools when the user explicitly asks to remember something, "
+        "create or update a task, or view their projects. Call only the tool "
+        "needed for the request — do not chain additional tool calls unless "
+        "the user asks for more."
     ),
 )
 
@@ -158,8 +159,7 @@ async def create_project(name: str, description: str = "") -> str:
     Create a new project or todo list to track a multi-step piece of work.
 
     Use this whenever the user wants to start tracking a goal, task list,
-    project, or set of action items. Returns the project ID — pass it to
-    add_step to add todos/steps, or to list_projects/get_project to review progress.
+    project, or set of action items. Returns the project ID.
 
     Examples:
         create_project("Build Rafi 2 hardware", "Assemble and configure the second node")
