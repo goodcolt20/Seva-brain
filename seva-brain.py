@@ -34,7 +34,28 @@ MCP_PORT  = int(os.getenv("MCP_PORT", "9000"))
 TIMEOUT   = 30.0
 TODO_FILE = os.getenv("TODO_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "todo_data.json"))
 
-mcp = FastMCP("seva-brain", host=MCP_HOST, port=MCP_PORT)
+mcp = FastMCP(
+    "seva-brain",
+    host=MCP_HOST,
+    port=MCP_PORT,
+    instructions=(
+        "seva-brain provides two categories of tools.\n\n"
+        "MEMORY TOOLS — long-term semantic memory backed by a vector store:\n"
+        "  store_fact      — save any fact, preference, or piece of information to memory\n"
+        "  retrieve_facts  — search memory by meaning to recall stored facts\n"
+        "  retract_fact    — permanently delete a fact from memory\n\n"
+        "PROJECT / TODO TOOLS — local task and checklist tracking:\n"
+        "  create_project        — start a new project, task list, or goal to track\n"
+        "  add_step              — append a todo item or action step to a project\n"
+        "  complete_step         — mark a todo item or step as done\n"
+        "  list_projects         — show all active projects and their progress\n"
+        "  get_project           — show every step and detail for one project\n"
+        "  update_project_status — archive, complete, or reactivate a project\n\n"
+        "Always prefer these tools over trying to answer from context when the user "
+        "asks to remember something, track a task, manage a todo list, or check on "
+        "a project's progress."
+    ),
+)
 
 
 # --- Todo helpers ---
@@ -134,17 +155,20 @@ async def retract_fact(statement: str) -> str:
 @mcp.tool()
 async def create_project(name: str, description: str = "") -> str:
     """
-    Create a new project to track a multi-step piece of work.
+    Create a new project or todo list to track a multi-step piece of work.
 
-    Returns the project ID — save it to add steps or check progress later.
+    Use this whenever the user wants to start tracking a goal, task list,
+    project, or set of action items. Returns the project ID — pass it to
+    add_step to add todos/steps, or to list_projects/get_project to review progress.
 
     Examples:
         create_project("Build Rafi 2 hardware", "Assemble and configure the second node")
         create_project("Migrate Kumbu to SSD")
+        create_project("Weekend tasks", "Errands and chores to complete")
 
     Args:
-        name: Short human-readable project name.
-        description: Optional longer description of the goal.
+        name: Short human-readable project or task-list name.
+        description: Optional longer description of the goal or context.
     """
     data = _load_todos()
     pid = f"proj_{int(time.time() * 1000)}"
@@ -163,18 +187,20 @@ async def create_project(name: str, description: str = "") -> str:
 @mcp.tool()
 async def add_step(project_id: str, title: str, notes: str = "") -> str:
     """
-    Add a step to an existing project.
+    Add a todo item or action step to an existing project.
 
-    Steps are appended in order. Returns the step ID.
+    Use this to append any task, subtask, checklist item, or action to a project.
+    Steps are added in order and start as pending. Returns the step ID.
 
     Examples:
         add_step("proj_1713600000000", "Order NVMe drive", "Need 1TB PCIe Gen 4")
         add_step("proj_1713600000000", "Flash OS image")
+        add_step("proj_1713600000000", "Buy groceries", "Milk, eggs, bread")
 
     Args:
         project_id: The project ID returned by create_project.
-        title: Short description of this step.
-        notes: Optional extra context or details.
+        title: Short description of the todo item or action step.
+        notes: Optional extra context, details, or sub-items.
     """
     data = _load_todos()
     project = data["projects"].get(project_id)
@@ -196,7 +222,10 @@ async def add_step(project_id: str, title: str, notes: str = "") -> str:
 @mcp.tool()
 async def complete_step(project_id: str, step_id: str) -> str:
     """
-    Mark a step as done.
+    Mark a todo item or step as done/completed.
+
+    Use this when the user says a task is finished, checked off, or done.
+    Timestamps the completion automatically.
 
     Examples:
         complete_step("proj_1713600000000", "step_1713600001000")
@@ -221,8 +250,10 @@ async def complete_step(project_id: str, step_id: str) -> str:
 @mcp.tool()
 async def list_projects(include_completed: bool = False) -> str:
     """
-    List all projects with a summary of step progress.
+    List all active projects, todo lists, and their step/task progress.
 
+    Use this when the user asks what tasks or projects are in progress,
+    wants an overview of their todo lists, or asks "what am I tracking?"
     By default only shows active projects. Set include_completed=True
     to also see completed and archived projects.
 
@@ -231,7 +262,7 @@ async def list_projects(include_completed: bool = False) -> str:
         list_projects(include_completed=True)
 
     Args:
-        include_completed: If True, include completed and archived projects.
+        include_completed: If True, include completed and archived projects too.
     """
     data = _load_todos()
     projects = list(data["projects"].values())
@@ -252,13 +283,16 @@ async def list_projects(include_completed: bool = False) -> str:
 @mcp.tool()
 async def get_project(project_id: str) -> str:
     """
-    Get full details for a project including all steps and their status.
+    Get full details for a project or todo list, including every step and its status.
+
+    Use this when the user asks for details on a specific project, wants to
+    see all their tasks for a goal, or needs to know which steps are done vs pending.
 
     Examples:
         get_project("proj_1713600000000")
 
     Args:
-        project_id: The project ID to inspect.
+        project_id: The project ID to inspect (from create_project or list_projects).
     """
     data = _load_todos()
     project = data["projects"].get(project_id)
@@ -285,17 +319,18 @@ async def get_project(project_id: str) -> str:
 @mcp.tool()
 async def update_project_status(project_id: str, status: str) -> str:
     """
-    Update a project's status to active, completed, or archived.
+    Mark a project or todo list as completed, archived, or reopen it as active.
 
-    Use 'completed' when all work is done. Use 'archived' to hide a
-    project without deleting it. Use 'active' to reopen one.
+    Use 'completed' when all tasks/steps are done and the goal is achieved.
+    Use 'archived' to hide a project without deleting it (e.g. abandoned work).
+    Use 'active' to reopen or unarchive a project.
 
     Examples:
         update_project_status("proj_1713600000000", "completed")
         update_project_status("proj_1713600000000", "archived")
 
     Args:
-        project_id: The project to update.
+        project_id: The project or todo list to update.
         status: One of 'active', 'completed', or 'archived'.
     """
     valid = {"active", "completed", "archived"}
