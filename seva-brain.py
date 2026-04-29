@@ -9,8 +9,8 @@ Lightweight MCP server that exposes tools to LibreChat:
   create_project      — create a named project to track work
   add_step            — append a step to a project
   complete_step       — mark a step done
-  list_projects       — summarise all active projects
-  get_project         — full detail on one project
+  list_projects       — list all projects (no project_id argument)
+  get_project         — full detail on one project by project_id
   update_project_status — archive or close a project
 
 All Kumbu storage/search is handled by kumbu-brain.
@@ -48,8 +48,8 @@ mcp = FastMCP(
         "  create_project        — start a new project, task list, or goal to track\n"
         "  add_step              — append a todo item or action step to a project\n"
         "  complete_step         — mark a todo item or step as done\n"
-        "  list_projects         — show all active projects and their progress\n"
-        "  get_project           — show every step and detail for one project\n"
+        "  list_projects         — list ALL projects (no project_id); takes no ID argument\n"
+        "  get_project           — fetch details for ONE project; requires a project_id\n"
         "  update_project_status — archive, complete, or reactivate a project\n\n"
         "Use these tools when the user explicitly asks to remember something, "
         "create or update a task, or view their projects. Call only the tool "
@@ -250,16 +250,11 @@ async def complete_step(project_id: str, step_id: str) -> str:
 @mcp.tool()
 async def list_projects(include_completed: bool = False) -> str:
     """
-    List all active projects, todo lists, and their step/task progress.
+    List all projects and their step counts. Does NOT accept a project_id.
 
-    Use this when the user asks what tasks or projects are in progress,
-    wants an overview of their todo lists, or asks "what am I tracking?"
-    By default only shows active projects. Set include_completed=True
-    to also see completed and archived projects.
-
-    Examples:
-        list_projects()
-        list_projects(include_completed=True)
+    Use this when the user wants an overview of everything they are tracking.
+    If you already have a project_id and want details on that project,
+    call get_project instead.
 
     Args:
         include_completed: If True, include completed and archived projects too.
@@ -285,16 +280,13 @@ async def list_projects(include_completed: bool = False) -> str:
 @mcp.tool()
 async def get_project(project_id: str) -> str:
     """
-    Get full details for a project or todo list, including every step and its status.
+    Get full details for one project by its project_id, including every step and status.
 
-    Use this when the user asks for details on a specific project, wants to
-    see all their tasks for a goal, or needs to know which steps are done vs pending.
-
-    Examples:
-        get_project("proj_1713600000000")
+    Use this whenever you have a project_id and need to inspect that project.
+    project_id is required; if you do not have one, call list_projects first.
 
     Args:
-        project_id: The project ID to inspect (from create_project or list_projects).
+        project_id: The project ID to look up (e.g. "proj_17766625383389").
     """
     data = _load_todos()
     project = data["projects"].get(project_id)
