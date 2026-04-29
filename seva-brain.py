@@ -181,7 +181,7 @@ async def create_project(name: str, description: str = "") -> str:
         "steps": [],
     }
     _save_todos(data)
-    return f"Created project '{name}' with ID: {pid}"
+    return json.dumps({"ok": True, "project_id": pid, "name": name}, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -205,7 +205,7 @@ async def add_step(project_id: str, title: str, notes: str = "") -> str:
     data = _load_todos()
     project = data["projects"].get(project_id)
     if not project:
-        return f"Project not found: {project_id}"
+        return json.dumps({"ok": False, "error": "project_not_found", "project_id": project_id}, separators=(",", ":"))
     sid = f"step_{int(time.time() * 1000)}"
     project["steps"].append({
         "id": sid,
@@ -216,7 +216,7 @@ async def add_step(project_id: str, title: str, notes: str = "") -> str:
         "completed_at": None,
     })
     _save_todos(data)
-    return f"Added step '{title}' with ID: {sid}"
+    return json.dumps({"ok": True, "step_id": sid, "project_id": project_id, "title": title}, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -237,14 +237,14 @@ async def complete_step(project_id: str, step_id: str) -> str:
     data = _load_todos()
     project = data["projects"].get(project_id)
     if not project:
-        return f"Project not found: {project_id}"
+        return json.dumps({"ok": False, "error": "project_not_found", "project_id": project_id}, separators=(",", ":"))
     for step in project["steps"]:
         if step["id"] == step_id:
             step["status"] = "done"
             step["completed_at"] = _now()
             _save_todos(data)
-            return f"Completed step: {step['title']}"
-    return f"Step not found: {step_id}"
+            return json.dumps({"ok": True, "step_id": step_id, "title": step["title"], "completed_at": step["completed_at"]}, separators=(",", ":"))
+    return json.dumps({"ok": False, "error": "step_not_found", "step_id": step_id}, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -268,16 +268,18 @@ async def list_projects(include_completed: bool = False) -> str:
     projects = list(data["projects"].values())
     if not include_completed:
         projects = [p for p in projects if p["status"] == "active"]
-    if not projects:
-        return "No projects found."
-    lines = []
+    result = []
     for p in projects:
         done = sum(1 for s in p["steps"] if s["status"] == "done")
-        total = len(p["steps"])
-        lines.append(f"[{p['id']}] {p['name']} ({p['status']}) — {done}/{total} steps done")
-        if p["description"]:
-            lines.append(f"    {p['description']}")
-    return "\n".join(lines)
+        result.append({
+            "project_id": p["id"],
+            "name": p["name"],
+            "status": p["status"],
+            "steps_done": done,
+            "steps_total": len(p["steps"]),
+            "description": p["description"],
+        })
+    return json.dumps({"projects": result}, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -297,23 +299,25 @@ async def get_project(project_id: str) -> str:
     data = _load_todos()
     project = data["projects"].get(project_id)
     if not project:
-        return f"Project not found: {project_id}"
-    lines = [
-        f"Project: {project['name']} [{project['status']}]",
-        f"ID: {project['id']}",
-        f"Created: {project['created_at']}",
-    ]
-    if project["description"]:
-        lines.append(f"Description: {project['description']}")
-    lines.append(f"Steps ({len(project['steps'])}):")
-    for i, s in enumerate(project["steps"], 1):
-        mark = "x" if s["status"] == "done" else " "
-        lines.append(f"  {i}. [{mark}] {s['title']} ({s['id']})")
-        if s["notes"]:
-            lines.append(f"       Notes: {s['notes']}")
-        if s["completed_at"]:
-            lines.append(f"       Completed: {s['completed_at']}")
-    return "\n".join(lines)
+        return json.dumps({"ok": False, "error": "project_not_found", "project_id": project_id}, separators=(",", ":"))
+    return json.dumps({
+        "project_id": project["id"],
+        "name": project["name"],
+        "status": project["status"],
+        "created_at": project["created_at"],
+        "description": project["description"],
+        "steps": [
+            {
+                "step_id": s["id"],
+                "title": s["title"],
+                "status": s["status"],
+                "notes": s["notes"],
+                "created_at": s["created_at"],
+                "completed_at": s["completed_at"],
+            }
+            for s in project["steps"]
+        ],
+    }, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -335,14 +339,14 @@ async def update_project_status(project_id: str, status: str) -> str:
     """
     valid = {"active", "completed", "archived"}
     if status not in valid:
-        return f"Invalid status '{status}'. Must be one of: {', '.join(sorted(valid))}"
+        return json.dumps({"ok": False, "error": "invalid_status", "given": status, "valid": sorted(valid)}, separators=(",", ":"))
     data = _load_todos()
     project = data["projects"].get(project_id)
     if not project:
-        return f"Project not found: {project_id}"
+        return json.dumps({"ok": False, "error": "project_not_found", "project_id": project_id}, separators=(",", ":"))
     project["status"] = status
     _save_todos(data)
-    return f"Project '{project['name']}' status set to '{status}'"
+    return json.dumps({"ok": True, "project_id": project_id, "name": project["name"], "status": status}, separators=(",", ":"))
 
 
 if __name__ == "__main__":
